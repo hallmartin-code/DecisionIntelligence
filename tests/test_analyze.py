@@ -192,6 +192,54 @@ def test_rate_limit_gives_up_after_three_attempts(deck):
 
 
 # --------------------------------------------------------------------------- #
+# Output limit
+# --------------------------------------------------------------------------- #
+
+
+def _truncated_stream(text: str) -> MagicMock:
+    context = _stream(text)
+    context.__enter__.return_value.get_final_message.return_value.stop_reason = (
+        "max_tokens"
+    )
+    return context
+
+
+def test_truncated_reply_is_continued_not_restarted(deck, analysis_payload):
+    whole = json.dumps(analysis_payload)
+    cut = len(whole) // 2
+    while whole[cut - 1] != " ":  # cut after a space, which the API rejects
+        cut += 1
+    client = _fake_client(_truncated_stream(whole[:cut]), whole[cut - 1 :])
+
+    result = analyze_deck(deck, client=client, include_images=False)
+
+    assert isinstance(result, AnalysisResult)
+    assert client.messages.stream.call_count == 2
+    # The continuation is a prefill of the partial answer, trailing whitespace
+    # trimmed, not a request to write the report again.
+    resumed = client.messages.stream.call_args.kwargs["messages"]
+    assert resumed[-1]["role"] == "assistant"
+    assert resumed[-1]["content"][-1].text == whole[: cut - 1]
+
+
+def test_reply_truncated_in_a_tool_call_is_not_continued(deck, analysis_payload):
+    tool_call = MagicMock()
+    tool_call.type = "server_tool_use"
+    truncated = _truncated_stream("")
+    truncated.__enter__.return_value.get_final_message.return_value.content = [
+        tool_call
+    ]
+    client = _fake_client(truncated, json.dumps(analysis_payload))
+
+    result = analyze_deck(deck, client=client, include_images=False)
+
+    assert isinstance(result, AnalysisResult)
+    # Falls through to the correction retry rather than prefilling a tool call.
+    retry = client.messages.stream.call_args.kwargs["messages"]
+    assert retry[-1]["role"] == "user"
+
+
+# --------------------------------------------------------------------------- #
 # Client construction and prompt assembly
 # --------------------------------------------------------------------------- #
 

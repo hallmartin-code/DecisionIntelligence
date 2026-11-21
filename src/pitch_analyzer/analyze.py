@@ -24,7 +24,7 @@ from .models import AnalysisResult
 from .prompt import SYSTEM_PROMPT, build_user_prompt
 
 DEFAULT_MODEL = "claude-sonnet-4-5"
-MAX_TOKENS = 48000  # the full report is long; leaves headroom over a ~25k typical
+MAX_TOKENS = 64000  # the model's output ceiling; a dense deck's report can pass 48k
 RATE_LIMIT_ATTEMPTS = 3
 BACKOFF_BASE_SECONDS = 2.0
 #: How many times a paused turn may be resumed before giving up. The API
@@ -349,7 +349,14 @@ def _request_with_backoff(
     # and older stubs in the tests do not accept the argument at all.
     extra = {"tools": tools} if tools else {}
 
-    conversation = list(messages)
+    # `base` is the conversation through the last completed hand-back; a
+    # truncated reply is prefilled on top of it rather than appended, so a
+    # second truncation does not send the first one's text twice. Both survive
+    # a rate limit, so a retry resumes rather than starts over.
+    base = list(messages)
+    conversation = base
+    # What the truncated responses in this turn have already produced.
+    produced: list[Any] = []
 
     for attempt in range(RATE_LIMIT_ATTEMPTS):
         try:
@@ -368,16 +375,37 @@ def _request_with_backoff(
                 ) as stream:
                     message = stream.get_final_message()
 
-                if getattr(message, "stop_reason", None) != "pause_turn":
+                if produced:
+                    message.content = _join_continuation(produced, message.content)
+                    produced = []
+
+                stop_reason = getattr(message, "stop_reason", None)
+                if stop_reason == "max_tokens":
+                    # The report ran past the output ceiling. Asking again for
+                    # the whole thing gets cut off in the same place, so hand
+                    # the partial answer back and let the model carry on from
+                    # its last character.
+                    prefill = _as_prefill(message.content)
+                    if prefill is None:
+                        emit("The reply hit the output limit mid tool call.")
+                        return message
+                    emit(
+                        "The reply hit the output limit; continuing it "
+                        f"({continuation + 1})."
+                    )
+                    produced = prefill
+                    conversation = base + [{"role": "assistant", "content": prefill}]
+                    continue
+
+                if stop_reason != "pause_turn":
                     return message
 
                 # Without this the paused turn reads as a finished one, and
                 # what comes back is the model's opening narration rather than
                 # the report.
                 emit(f"The turn paused; resuming it ({continuation + 1}).")
-                conversation = conversation + [
-                    {"role": "assistant", "content": message.content}
-                ]
+                base = base + [{"role": "assistant", "content": message.content}]
+                conversation = base
 
             emit(
                 f"The turn was still paused after {MAX_TURN_CONTINUATIONS} "
@@ -394,6 +422,36 @@ def _request_with_backoff(
             time.sleep(delay)
 
     raise RateLimitExceededError("Rate limit retry loop exited unexpectedly.")
+
+
+def _as_prefill(content: Any) -> Optional[list[Any]]:
+    """A truncated turn's content, shaped to be handed back and continued.
+
+    The API rejects a prefill that ends in whitespace, so the last text block
+    is trimmed; the model then supplies that whitespace itself. Returns None
+    when the turn was cut off inside a tool call, which cannot be resumed.
+    """
+    from anthropic.types import TextBlock
+
+    blocks = list(content or [])
+    if not blocks or getattr(blocks[-1], "type", None) != "text":
+        return None
+    tail = blocks[-1].text.rstrip()
+    blocks = blocks[:-1]
+    if tail:
+        # An SDK block rather than a dict: `_response_text` reads `.type` and
+        # `.text`, and the retry path sends these blocks back to the API.
+        blocks.append(TextBlock(type="text", text=tail))
+    return blocks or None
+
+
+def _join_continuation(produced: list[Any], content: Any) -> list[Any]:
+    """The prefilled blocks followed by what the continuation added.
+
+    `_response_text` concatenates the trailing text blocks, so the cut-off
+    text and its continuation read back as one unbroken answer.
+    """
+    return list(produced) + list(content or [])
 
 
 def _response_text(response: Any) -> str:
