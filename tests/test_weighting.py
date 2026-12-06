@@ -300,7 +300,7 @@ def test_the_email_names_the_weighting(analysis_payload, tmp_path) -> None:
         report,
         company_name="Acme",
         deck_filename="acme.pdf",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-5-5",
         slide_count=10,
     )
 

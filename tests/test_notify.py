@@ -107,7 +107,7 @@ def test_message_carries_the_verdict_and_the_pdf(analysis_result, report_pdf):
         report_pdf,
         company_name="Acme Robotics",
         deck_filename="acme.pdf",
-        model="claude-sonnet-4-5",
+        model="claude-sonnet-5-5",
         slide_count=10,
     )
 

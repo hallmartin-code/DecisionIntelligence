@@ -60,7 +60,7 @@ pitch-analyzer analyze <DECK_PATH> [OPTIONS]
 | Option | Description |
 |---|---|
 | `--output` / `-o` PATH | Output path. Defaults to `<deck_stem>_analysis.docx`. |
-| `--model TEXT` | Override the LLM model. Default `claude-sonnet-4-5`. |
+| `--model TEXT` | Override the LLM model. Default `claude-sonnet-5-5`. |
 | `--verbose` / `-v` | Stream analysis progress to stdout. |
 | `--no-images` | Analyse extracted text only — cheaper, and skips reading the PDF directly. |
 | `--no-email` | Skip the email notification for this run. |
@@ -68,9 +68,10 @@ pitch-analyzer analyze <DECK_PATH> [OPTIONS]
 `DECK_PATH` must be `.pdf` or `.pptx`; anything else is rejected before any API
 call is made.
 
-**Model choice.** The default is `claude-sonnet-4-5` as specified for this
-project. `--model claude-opus-5` is a drop-in upgrade if you want the stronger
-model on a given deck.
+**Model choice.** The default is `claude-sonnet-5-5`, the current Sonnet
+(`claude-sonnet-4-5`, the model originally specified for this project, was
+retired on 2026-11-30). `--model claude-opus-5-5` is a drop-in upgrade if you
+want the stronger model on a given deck.
 
 ---
 

@@ -91,6 +91,20 @@ def test_request_uses_expected_model_and_system_prompt(deck, analysis_payload):
     assert kwargs["messages"][0]["role"] == "user"
 
 
+@pytest.mark.parametrize("retired", ["claude-sonnet-4-5", " claude-sonnet-4-5 "])
+def test_a_retired_model_is_replaced_not_sent(deck, analysis_payload, retired):
+    """A form loaded before the upgrade still posts the retired ID; the API 404s it."""
+    client = _fake_client(json.dumps(analysis_payload))
+    logged: list[str] = []
+
+    analyze_deck(
+        deck, model=retired, client=client, include_images=False, log=logged.append
+    )
+
+    assert client.messages.stream.call_args.kwargs["model"] == DEFAULT_MODEL
+    assert any("retired" in line for line in logged)
+
+
 def test_images_are_sent_as_base64_blocks_before_text(deck, analysis_payload):
     client = _fake_client(json.dumps(analysis_payload))
 
@@ -205,21 +219,22 @@ def _truncated_stream(text: str) -> MagicMock:
 
 
 def test_truncated_reply_is_continued_not_restarted(deck, analysis_payload):
+    from pitch_analyzer.analyze import CONTINUE_MESSAGE
+
     whole = json.dumps(analysis_payload)
     cut = len(whole) // 2
-    while whole[cut - 1] != " ":  # cut after a space, which the API rejects
-        cut += 1
-    client = _fake_client(_truncated_stream(whole[:cut]), whole[cut - 1 :])
+    client = _fake_client(_truncated_stream(whole[:cut]), whole[cut:])
 
     result = analyze_deck(deck, client=client, include_images=False)
 
     assert isinstance(result, AnalysisResult)
     assert client.messages.stream.call_count == 2
-    # The continuation is a prefill of the partial answer, trailing whitespace
-    # trimmed, not a request to write the report again.
+    # The partial answer goes back unchanged, followed by a user turn asking
+    # for the rest - never a prefill, which current models reject with a 400.
     resumed = client.messages.stream.call_args.kwargs["messages"]
-    assert resumed[-1]["role"] == "assistant"
-    assert resumed[-1]["content"][-1].text == whole[: cut - 1]
+    assert resumed[-1] == {"role": "user", "content": CONTINUE_MESSAGE}
+    assert resumed[-2]["role"] == "assistant"
+    assert resumed[-2]["content"][-1].text == whole[:cut]
 
 
 def test_reply_truncated_in_a_tool_call_is_not_continued(deck, analysis_payload):
@@ -234,7 +249,7 @@ def test_reply_truncated_in_a_tool_call_is_not_continued(deck, analysis_payload)
     result = analyze_deck(deck, client=client, include_images=False)
 
     assert isinstance(result, AnalysisResult)
-    # Falls through to the correction retry rather than prefilling a tool call.
+    # Falls through to the correction retry rather than continuing a tool call.
     retry = client.messages.stream.call_args.kwargs["messages"]
     assert retry[-1]["role"] == "user"
 
